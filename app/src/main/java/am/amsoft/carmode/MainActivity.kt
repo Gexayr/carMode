@@ -15,6 +15,8 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 
@@ -64,11 +66,23 @@ class MainActivity : Activity() {
             refresh()
         })
 
-        root.addView(CheckBox(this).apply {
-            text = "Включать Яндекс Музыку"
-            isChecked = Prefs.music(this@MainActivity)
-            setOnCheckedChangeListener { _, v -> Prefs.setMusic(this@MainActivity, v) }
-        })
+        root.addView(label("Яндекс Музыка при подключении:"))
+        val modes = listOf(
+            Prefs.MUSIC_BACKGROUND to "Включать в фоне (открывается только Навигатор)",
+            Prefs.MUSIC_OPEN to "Открывать Яндекс Музыку на пару секунд, потом Навигатор",
+            Prefs.MUSIC_OFF to "Не включать музыку",
+        )
+        val group = RadioGroup(this)
+        modes.forEachIndexed { i, (mode, title) ->
+            group.addView(RadioButton(this).apply {
+                id = i + 1
+                text = title
+                isChecked = Prefs.musicMode(this@MainActivity) == mode
+            })
+        }
+        group.setOnCheckedChangeListener { _, id -> Prefs.setMusicMode(this, modes[id - 1].first) }
+        root.addView(group)
+
         root.addView(CheckBox(this).apply {
             text = "Закрывать Навигатор при отключении"
             isChecked = Prefs.closeNavi(this@MainActivity)
@@ -87,6 +101,11 @@ class MainActivity : Activity() {
         root.addView(log)
 
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleTestIntent(intent)
     }
 
     override fun onResume() {

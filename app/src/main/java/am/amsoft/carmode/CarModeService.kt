@@ -55,6 +55,9 @@ class CarModeService : AccessibilityService() {
     private var scrollAction = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
     private var lastDistance = Int.MAX_VALUE
     private var cardLabels = ArrayDeque<String>()
+    private var lastRect: Rect? = null
+    private var swipeAttempts = 0
+    private var swipedAt = 0L
 
     private val closeRunnable = Runnable { closeNavigator() }
 
@@ -117,9 +120,20 @@ class CarModeService : AccessibilityService() {
         if (carConnected) return
         carConnected = true
 
-        // Music starts in the background (its screen never opens); Navigator shows the player.
-        handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS)
-        if (Prefs.music(this)) handler.postDelayed({ playMusic() }, CONNECT_DELAY_MS + 2_000)
+        when (Prefs.musicMode(this)) {
+            Prefs.MUSIC_OPEN -> {
+                // Open Yandex Music so Play surely reaches it, then put Navigator on top.
+                handler.postDelayed({ launch(Prefs.MUSIC_PKG) }, CONNECT_DELAY_MS)
+                handler.postDelayed({ playMusic() }, CONNECT_DELAY_MS + 3_000)
+                handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS + 4_500)
+            }
+            Prefs.MUSIC_BACKGROUND -> {
+                // Music never shows its screen; Play goes to the last used player.
+                handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS)
+                handler.postDelayed({ playMusic() }, CONNECT_DELAY_MS + 2_000)
+            }
+            else -> handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS)
+        }
     }
 
     private fun onCarDisconnected() {
@@ -284,6 +298,8 @@ class CarModeService : AccessibilityService() {
         swiped = false
         scrollAction = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         lastDistance = Int.MAX_VALUE
+        lastRect = null
+        swipeAttempts = 0
     }
 
     /** Current card is gone (or absent): move to the next label, or finish. */
@@ -332,8 +348,14 @@ class CarModeService : AccessibilityService() {
             if (++scrolls > 15) nextCard("Не смог докрутить до карточки «$label»")
             return
         }
-        if (swiped) return  // the swipe animation is still running
+        // Swipe only once the carousel has stopped moving: a card that slides under the finger
+        // ignores the gesture.
+        if (r != lastRect) { lastRect = r; return }
+        if (swiped && SystemClock.uptimeMillis() - swipedAt < 1_500) return  // animation running
+        if (swipeAttempts >= 3) { nextCard("Не смог смахнуть карточку «$label»"); return }
         swiped = true
+        swipeAttempts++
+        swipedAt = SystemClock.uptimeMillis()
         val path = Path().apply {
             moveTo(r.exactCenterX(), r.exactCenterY())
             lineTo(r.exactCenterX(), 0f)
@@ -388,6 +410,10 @@ class CarModeService : AccessibilityService() {
     private fun finishClose(result: String) {
         step = Step.IDLE
         Prefs.log(this, result)
+        // Our own card needs no swipe: an app may remove its own tasks from Recents.
+        runCatching {
+            getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
+        }
         handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_HOME) }, 600)
     }
 }

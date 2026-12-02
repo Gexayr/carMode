@@ -18,8 +18,13 @@ object Prefs {
     fun deviceName(c: Context): String = sp(c).getString("device", DEFAULT_DEVICE) ?: DEFAULT_DEVICE
     fun setDeviceName(c: Context, v: String) = sp(c).edit().putString("device", v.trim()).apply()
 
-    fun music(c: Context) = sp(c).getBoolean("music", true)
-    fun setMusic(c: Context, v: Boolean) = sp(c).edit().putBoolean("music", v).apply()
+    const val MUSIC_OFF = "off"
+    const val MUSIC_BACKGROUND = "background"  // play without showing Yandex Music
+    const val MUSIC_OPEN = "open"              // open Yandex Music for a moment, then Navigator
+
+    fun musicMode(c: Context): String = sp(c).getString("musicMode", null)
+        ?: if (sp(c).getBoolean("music", true)) MUSIC_BACKGROUND else MUSIC_OFF
+    fun setMusicMode(c: Context, v: String) = sp(c).edit().putString("musicMode", v).apply()
 
     fun closeNavi(c: Context) = sp(c).getBoolean("close", true)
     fun setCloseNavi(c: Context, v: Boolean) = sp(c).edit().putBoolean("close", v).apply()
