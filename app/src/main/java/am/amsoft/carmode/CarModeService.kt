@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.media.browse.MediaBrowser
+import android.media.session.MediaController
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -115,13 +117,9 @@ class CarModeService : AccessibilityService() {
         if (carConnected) return
         carConnected = true
 
-        if (Prefs.music(this)) {
-            handler.postDelayed({ launch(Prefs.MUSIC_PKG) }, CONNECT_DELAY_MS)
-            handler.postDelayed({ playMusic() }, CONNECT_DELAY_MS + 3_000)
-            handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS + 4_500)
-        } else {
-            handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS)
-        }
+        // Music starts in the background (its screen never opens); Navigator shows the player.
+        handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS)
+        if (Prefs.music(this)) handler.postDelayed({ playMusic() }, CONNECT_DELAY_MS + 2_000)
     }
 
     private fun onCarDisconnected() {
@@ -145,15 +143,42 @@ class CarModeService : AccessibilityService() {
             .onFailure { Prefs.log(this, "Не удалось запустить $pkg: ${it.message}") }
     }
 
+    private var browser: MediaBrowser? = null
+
+    /**
+     * Connects to Yandex Music's MediaBrowserService (what Android Auto uses) and presses Play,
+     * so the right app plays even if another player was used last. Falls back to a Play key.
+     */
     private fun playMusic() {
-        // PLAY (not PLAY_PAUSE) is idempotent, so sending it two ways cannot toggle music off.
-        mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val i = Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(Prefs.MUSIC_PKG)
-                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PLAY))
-            runCatching { sendBroadcast(i) }
+        browser?.disconnect()
+        val component = android.content.ComponentName(
+            Prefs.MUSIC_PKG, "${Prefs.MUSIC_PKG}.common.media.mediabrowser.MusicBrowserService"
+        )
+        var done = false
+        val fallback = Runnable {
+            if (done) return@Runnable
+            done = true
+            mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            Prefs.log(this, "Play отправлен системной кнопкой")
         }
-        Prefs.log(this, "Отправлена команда Play")
+        browser = MediaBrowser(this, component, object : MediaBrowser.ConnectionCallback() {
+            override fun onConnected() {
+                if (done) return
+                done = true
+                handler.removeCallbacks(fallback)
+                val b = browser ?: return
+                MediaController(this@CarModeService, b.sessionToken).transportControls.play()
+                Prefs.log(this@CarModeService, "Яндекс Музыка включена в фоне")
+                handler.postDelayed({ b.disconnect() }, 3_000)
+            }
+            override fun onConnectionFailed() {
+                Prefs.log(this@CarModeService, "Яндекс Музыка не дала подключиться")
+                handler.removeCallbacks(fallback)
+                fallback.run()
+            }
+        }, null)
+        handler.postDelayed(fallback, 6_000)
+        runCatching { browser?.connect() }.onFailure { fallback.run() }
     }
 
     private fun mediaKey(code: Int) {
