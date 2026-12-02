@@ -1,6 +1,9 @@
 package am.amsoft.carmode
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
 import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.bluetooth.BluetoothDevice
@@ -37,7 +40,7 @@ class CarModeService : AccessibilityService() {
             private set
     }
 
-    private enum class Step { IDLE, FIND_FORCE_STOP, CONFIRM }
+    private enum class Step { IDLE, FIND_FORCE_STOP, CONFIRM, DISMISS_CARD }
 
     private val handler = Handler(Looper.getMainLooper())
     private var carConnected = false
@@ -45,6 +48,11 @@ class CarModeService : AccessibilityService() {
     private var step = Step.IDLE
     private var stepDeadline = 0L
     private var stepStarted = 0L
+    private var scrolls = 0
+    private var swiped = false
+    private var scrollAction = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+    private var lastDistance = Int.MAX_VALUE
+    private var cardLabels = ArrayDeque<String>()
 
     private val closeRunnable = Runnable { closeNavigator() }
 
@@ -208,7 +216,8 @@ class CarModeService : AccessibilityService() {
                 if (!btn.isEnabled || !target.isEnabled) {
                     // Settings enables the button only after it has checked whether the app runs.
                     if (SystemClock.uptimeMillis() - stepStarted < 2_500) return
-                    finishClose("Навигатор уже остановлен")
+                    Prefs.log(this, "Навигатор уже остановлен")
+                    startDismissCard()
                     return
                 }
                 if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) step = Step.CONFIRM
@@ -218,10 +227,112 @@ class CarModeService : AccessibilityService() {
                     r.findAccessibilityNodeInfosByViewId("android:id/button1").firstOrNull()
                         ?: findByText(r, "OK") ?: findByText(r, "ОК")
                 } ?: return
-                if (clickable(ok).performAction(AccessibilityNodeInfo.ACTION_CLICK)) finishClose("Навигатор остановлен")
+                if (clickable(ok).performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    Prefs.log(this, "Навигатор остановлен")
+                    startDismissCard()
+                }
             }
+            Step.DISMISS_CARD -> dismissCardStep(roots)
             Step.IDLE -> {}
         }
+    }
+
+    // ---------------------------------------------------------------- Recents card
+
+    /** Force stop leaves Navigator's card in Recents; swipe it away like a person would. */
+    private fun startDismissCard() {
+        step = Step.DISMISS_CARD
+        // The Settings card is the App info page this service opened itself.
+        cardLabels = ArrayDeque(listOf(appLabel("com.android.settings", "Settings"), appLabel(Prefs.NAVI_PKG, "Yandex Navi"),
+            appLabel(Prefs.MUSIC_PKG, "Yandex Music")))
+        resetCardSearch()
+        stepDeadline = SystemClock.uptimeMillis() + 15_000
+        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_RECENTS) }, 500)
+    }
+
+    private fun appLabel(pkg: String, fallback: String) = runCatching {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(fallback)
+
+    private fun resetCardSearch() {
+        scrolls = 0
+        swiped = false
+        scrollAction = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        lastDistance = Int.MAX_VALUE
+    }
+
+    /** Current card is gone (or absent): move to the next label, or finish. */
+    private fun nextCard(result: String) {
+        Prefs.log(this, result)
+        cardLabels.removeFirstOrNull()
+        resetCardSearch()
+        if (cardLabels.isEmpty()) finishClose("Готово")
+    }
+
+    private fun dismissCardStep(roots: List<AccessibilityNodeInfo>) {
+        val launcher = roots.filter { it.packageName?.contains("launcher") == true }
+        if (launcher.isEmpty()) {
+            // Recents is not on screen yet, or something left it: never act on another app's screen.
+            if (scrolls > 0 || swiped) finishClose("Недавние закрылись, прерываю")
+            return
+        }
+        val label = cardLabels.firstOrNull() ?: return finishClose("Готово")
+
+        val card = launcher.firstNotNullOfOrNull { findCard(it, label) }
+        if (card == null) {
+            if (swiped) { nextCard("Карточка «$label» убрана из недавних"); return }
+            // Older cards sit off screen: scroll the carousel towards them.
+            val scroller = launcher.firstNotNullOfOrNull { findScrollable(it) }
+            // Our cards are the most recent ones, so they are never far away; do not wander off.
+            if (scroller == null || scrolls >= 3 ||
+                !scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                nextCard("Карточки «$label» в недавних нет")
+                return
+            }
+            scrolls++
+            return
+        }
+        val r = Rect().also { card.getBoundsInScreen(it) }
+        val screenW = resources.displayMetrics.widthPixels
+        if (r.left < 0 || r.right > screenW || r.width() < screenW / 3) {
+            // Partly off screen: scroll until it is centred, turning back if we move away from it.
+            val distance = kotlin.math.abs(r.centerX() - screenW / 2)
+            if (distance >= lastDistance) {
+                scrollAction = if (scrollAction == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            }
+            lastDistance = distance
+            android.util.Log.d("CarMode", "card $label $r dir=$scrollAction")
+            launcher.firstNotNullOfOrNull { findScrollable(it) }?.performAction(scrollAction)
+            if (++scrolls > 15) nextCard("Не смог докрутить до карточки «$label»")
+            return
+        }
+        if (swiped) return  // the swipe animation is still running
+        swiped = true
+        val path = Path().apply {
+            moveTo(r.exactCenterX(), r.exactCenterY())
+            lineTo(r.exactCenterX(), 0f)
+        }
+        dispatchGesture(
+            GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 250)).build(),
+            null, null
+        )
+    }
+
+    private fun findCard(node: AccessibilityNodeInfo?, label: String, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 40) return null
+        if (node.viewIdResourceName?.endsWith(":id/snapshot") == true &&
+            node.contentDescription?.toString()?.startsWith(label, ignoreCase = true) == true
+        ) return node
+        for (i in 0 until node.childCount) findCard(node.getChild(i), label, depth + 1)?.let { return it }
+        return null
+    }
+
+    private fun findScrollable(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 40) return null
+        if (node.isScrollable) return node
+        for (i in 0 until node.childCount) findScrollable(node.getChild(i), depth + 1)?.let { return it }
+        return null
     }
 
     private val forceStopLabels = listOf("force stop", "принудительно остановить", "остановить")
