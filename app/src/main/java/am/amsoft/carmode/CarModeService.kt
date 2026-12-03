@@ -12,8 +12,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
-import android.media.browse.MediaBrowser
 import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.content.ComponentName
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -143,14 +144,8 @@ class CarModeService : AccessibilityService() {
         carConnected = true
 
         when (Prefs.musicMode(this)) {
-            Prefs.MUSIC_OPEN -> {
-                // Open Yandex Music so Play surely reaches it, then put Navigator on top.
-                handler.postDelayed({ launch(Prefs.MUSIC_PKG) }, CONNECT_DELAY_MS)
-                handler.postDelayed({ playMusic() }, CONNECT_DELAY_MS + 3_000)
-                handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS + 4_500)
-            }
             Prefs.MUSIC_BACKGROUND -> {
-                // Music never shows its screen; Play goes to the last used player.
+                // Music never shows its screen; Play goes straight to its media session.
                 handler.postDelayed({ launch(Prefs.NAVI_PKG) }, CONNECT_DELAY_MS)
                 handler.postDelayed({ playMusic() }, CONNECT_DELAY_MS + 2_000)
             }
@@ -161,7 +156,7 @@ class CarModeService : AccessibilityService() {
     private fun onCarDisconnected() {
         carConnected = false
         handler.removeCallbacksAndMessages(null)
-        mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        pauseMusic()
         if (Prefs.closeNavi(this)) handler.postDelayed(closeRunnable, DISCONNECT_DELAY_MS)
     }
 
@@ -179,42 +174,36 @@ class CarModeService : AccessibilityService() {
             .onFailure { Prefs.log(this, "Не удалось запустить $pkg: ${it.message}") }
     }
 
-    private var browser: MediaBrowser? = null
-
     /**
-     * Connects to Yandex Music's MediaBrowserService (what Android Auto uses) and presses Play,
-     * so the right app plays even if another player was used last. Falls back to a Play key.
+     * Yandex Music's session, through notification access ([MediaListener]). Its
+     * MediaBrowserService rejects third-party apps, and the system Play key goes to its no-op
+     * DebugMediaButtonReceiver when it is idle, so only a direct controller call starts it.
      */
-    private fun playMusic() {
-        browser?.disconnect()
-        val component = android.content.ComponentName(
-            Prefs.MUSIC_PKG, "${Prefs.MUSIC_PKG}.common.media.mediabrowser.MusicBrowserService"
-        )
-        var done = false
-        val fallback = Runnable {
-            if (done) return@Runnable
-            done = true
-            mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-            Prefs.log(this, "Play отправлен системной кнопкой")
+    private fun musicController(): MediaController? {
+        val msm = getSystemService(MediaSessionManager::class.java)
+        val sessions = try {
+            msm.getActiveSessions(ComponentName(this, MediaListener::class.java))
+        } catch (e: SecurityException) {
+            Prefs.log(this, "Нет доступа к уведомлениям — не могу управлять Яндекс Музыкой")
+            return null
         }
-        browser = MediaBrowser(this, component, object : MediaBrowser.ConnectionCallback() {
-            override fun onConnected() {
-                if (done) return
-                done = true
-                handler.removeCallbacks(fallback)
-                val b = browser ?: return
-                MediaController(this@CarModeService, b.sessionToken).transportControls.play()
-                Prefs.log(this@CarModeService, "Яндекс Музыка включена в фоне")
-                handler.postDelayed({ b.disconnect() }, 3_000)
-            }
-            override fun onConnectionFailed() {
-                Prefs.log(this@CarModeService, "Яндекс Музыка не дала подключиться")
-                handler.removeCallbacks(fallback)
-                fallback.run()
-            }
-        }, null)
-        handler.postDelayed(fallback, 6_000)
-        runCatching { browser?.connect() }.onFailure { fallback.run() }
+        return sessions.firstOrNull { it.packageName == Prefs.MUSIC_PKG }
+    }
+
+    private fun playMusic() {
+        val c = musicController()
+        if (c != null) {
+            c.transportControls.play()
+            Prefs.log(this, "Яндекс Музыка включена в фоне")
+        } else {
+            Prefs.log(this, "Сессии Яндекс Музыки нет — шлю системную кнопку Play")
+            mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+        }
+    }
+
+    private fun pauseMusic() {
+        musicController()?.transportControls?.pause()
+        mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
     }
 
     private fun mediaKey(code: Int) {

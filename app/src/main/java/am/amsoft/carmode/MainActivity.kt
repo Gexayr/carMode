@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var btnPermission: Button
     private lateinit var btnA11y: Button
     private lateinit var btnRestricted: Button
+    private lateinit var btnNotif: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,7 +53,11 @@ class MainActivity : Activity() {
         }
         root.addView(btnPermission)
         root.addView(btnRestricted)
+        btnNotif = button("4. Дать доступ к уведомлениям (чтобы включать музыку в фоне)") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
         root.addView(btnA11y)
+        root.addView(btnNotif)
 
         root.addView(label("Имя Bluetooth автомобиля (часть имени):"))
         val name = EditText(this).apply {
@@ -69,7 +74,6 @@ class MainActivity : Activity() {
         root.addView(label("Яндекс Музыка при подключении:"))
         val modes = listOf(
             Prefs.MUSIC_BACKGROUND to "Включать в фоне (открывается только Навигатор)",
-            Prefs.MUSIC_OPEN to "Открывать Яндекс Музыку на пару секунд, потом Навигатор",
             Prefs.MUSIC_OFF to "Не включать музыку",
         )
         val group = RadioGroup(this)
@@ -140,9 +144,13 @@ class MainActivity : Activity() {
         btnPermission.visibility = if (bt) View.GONE else View.VISIBLE
         btnRestricted.visibility = if (a11y) View.GONE else View.VISIBLE
         btnA11y.visibility = if (a11y) View.GONE else View.VISIBLE
+        val notif = getSystemService(android.app.NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(ComponentName(this, MediaListener::class.java))
+        btnNotif.visibility = if (notif) View.GONE else View.VISIBLE
         status.text = buildString {
             appendLine(if (bt) "✅ Доступ к Bluetooth есть" else "❌ Нет доступа к Bluetooth")
             appendLine(if (a11y) "✅ Сервис включён" else "❌ Сервис выключен")
+            appendLine(if (notif) "✅ Доступ к уведомлениям есть" else "❌ Нет доступа к уведомлениям (музыка в фоне)")
             appendLine("Жду устройство: «${Prefs.deviceName(this@MainActivity)}»")
             if (bt && a11y) append("Всё готово — можно ехать 🚗")
         }

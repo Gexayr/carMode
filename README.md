@@ -13,8 +13,7 @@ not on Google Play. Package: `am.amsoft.carmode`.
 
 | Music mode (setting) | Sequence |
 |---|---|
-| `background` (default) | +3 s open Navigator · +5 s press Play (music screen never opens) |
-| `open` | +3 s open Yandex Music · +6 s press Play · +7.5 s open Navigator on top |
+| `background` (default) | +3 s open Navigator · +5 s press Play on Yandex Music's session (its screen never opens) |
 | `off` | +3 s open Navigator |
 
 **Car disconnects** (`ACL_DISCONNECTED`):
@@ -45,7 +44,8 @@ Settings cannot be clicked over the keyguard.
   their own `RECEIVER_NOT_EXPORTED` receiver. Reading the device name needs the runtime permission
   `BLUETOOTH_CONNECT`.
 - There are no AndroidX or other dependencies. The UI is plain `android.app.Activity` built in code.
-- Settings live in SharedPreferences `carmode` (`Prefs.kt`): `device`, `musicMode`, `close`, and
+- Settings live in SharedPreferences `carmode` (`Prefs.kt`): `device`, `musicMode` (`background` or
+  `off`; the removed `open` mode reads as `background`), `close`, and
   `log`, the last 40 events shown on the main screen.
 
 ## Android 17 gotchas (learned the hard way)
@@ -64,10 +64,16 @@ Settings cannot be clicked over the keyguard.
   are stable, because a card still sliding ignores the gesture. Swipes are retried up to 3 times.
   Scrolling stops after 3 tries when the card is absent, so the service never wanders through
   Recents.
-- Yandex Music's `MusicBrowserService` **rejects third-party clients** (allow-list for Android Auto
-  and similar). `playMusic()` tries it first and then falls back to the system media key
-  `KEYCODE_MEDIA_PLAY`. That key goes to the *last active* player, which is why the `open` mode
-  exists. Use `PLAY`/`PAUSE`, never `PLAY_PAUSE`: those two are idempotent.
+- **Starting Yandex Music in the background.** Its `MusicBrowserService` rejects third-party
+  clients (allow-list for Android Auto and similar), its `MediaSessionService` is not exported, and
+  when it is idle the system media key `KEYCODE_MEDIA_PLAY` lands in its no-op
+  `DebugMediaButtonReceiver`. What works is `MediaController.transportControls.play()` on its
+  active session (tag `androidx.media3.session.id.`), obtained with
+  `MediaSessionManager.getActiveSessions()`. That needs **notification access** for the empty
+  `MediaListener` service (step 4 in the app). If Music has no session (its process is dead),
+  `playMusic()` logs it and falls back to the system key. Use `PLAY`/`PAUSE`, never `PLAY_PAUSE`:
+  those two are idempotent. Shell check: `(echo play; sleep 5; echo q) | adb shell cmd media_session
+  monitor androidx.media3.session.id.`
 - **Force-stopping CarMode itself** (`am force-stop`, or *Force stop* in its App info) unbinds the
   accessibility service, and it does **not** come back by itself. A plain process kill or crash is
   fine: the system rebinds. To re-enable it from adb, see below.
@@ -89,6 +95,7 @@ First-time setup on a phone (the in-app screen also walks the user through it):
 adb shell pm grant am.amsoft.carmode android.permission.BLUETOOTH_CONNECT
 adb shell settings put secure enabled_accessibility_services am.amsoft.carmode/am.amsoft.carmode.CarModeService
 adb shell settings put secure accessibility_enabled 1
+adb shell cmd notification allow_listener am.amsoft.carmode/am.amsoft.carmode.MediaListener
 ```
 
 The second command **replaces** the list of enabled accessibility services. Read it first with
@@ -115,6 +122,8 @@ Useful checks: `adb shell pidof ru.yandex.yandexnavi` (empty means Navigator is 
   launching, music, force stop, Recents cleanup).
 - `app/src/main/java/am/amsoft/carmode/MainActivity.kt`: setup and status screen, settings, test
   buttons, log.
+- `app/src/main/java/am/amsoft/carmode/MediaListener.kt`: empty notification listener; it only
+  exists so notification access can be granted for media session control.
 - `app/src/main/java/am/amsoft/carmode/Prefs.kt`: settings, package names and the event log.
 - `app/src/main/res/xml/accessibility_config.xml`: service capabilities (window content, gestures).
 
