@@ -38,9 +38,12 @@ Settings cannot be clicked over the keyguard.
   - apps with a system-bound accessibility service are exempt from the background
     activity-start restrictions, so it can open Navigator from the background;
   - it is the only way without root to force-stop another app and to swipe Recents cards.
-- The Bluetooth receiver is registered at runtime in `onServiceConnected` (`RECEIVER_NOT_EXPORTED`;
-  system broadcasts still arrive). It needs the runtime permission `BLUETOOTH_CONNECT` to read the
-  device name.
+- The Bluetooth receiver is registered at runtime in `onServiceConnected` with **`RECEIVER_EXPORTED`**.
+  `ACL_CONNECTED/DISCONNECTED` are sent by the Bluetooth app (uid 1002), not by the system, so a
+  `RECEIVER_NOT_EXPORTED` receiver silently never gets them (that bug made the app react only to the
+  test buttons). They are protected broadcasts, so other apps cannot fake them. The test actions have
+  their own `RECEIVER_NOT_EXPORTED` receiver. Reading the device name needs the runtime permission
+  `BLUETOOTH_CONNECT`.
 - There are no AndroidX or other dependencies. The UI is plain `android.app.Activity` built in code.
 - Settings live in SharedPreferences `carmode` (`Prefs.kt`): `device`, `musicMode`, `close`, and
   `log`, the last 40 events shown on the main screen.

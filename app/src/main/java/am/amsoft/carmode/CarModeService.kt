@@ -66,13 +66,25 @@ class CarModeService : AccessibilityService() {
             when (intent.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> if (isCar(intent)) onCarConnected()
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> if (isCar(intent)) onCarDisconnected()
-                ACTION_TEST_CONNECT -> { Prefs.log(context, "Тест: подключение"); onCarConnected() }
-                ACTION_TEST_DISCONNECT -> { Prefs.log(context, "Тест: отключение"); onCarDisconnected() }
                 Intent.ACTION_USER_PRESENT -> if (closeOnUnlock) {
                     closeOnUnlock = false
                     Prefs.log(context, "Телефон разблокирован — закрываю Навигатор")
                     handler.postDelayed({ closeNavigator() }, 1_000)
                 }
+            }
+        }
+    }
+
+    /** Test broadcasts come only from our own MainActivity, so this one stays not exported. */
+    private val testReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                ACTION_TEST_CONNECT -> {
+                    Prefs.log(context, "Тест: подключение")
+                    carConnected = false   // a test must always run, even after an earlier test
+                    onCarConnected()
+                }
+                ACTION_TEST_DISCONNECT -> { Prefs.log(context, "Тест: отключение"); onCarDisconnected() }
             }
         }
     }
@@ -83,16 +95,23 @@ class CarModeService : AccessibilityService() {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(Intent.ACTION_USER_PRESENT)
+        }
+        // EXPORTED is required: ACL_* broadcasts are sent by the Bluetooth app (uid 1002), not
+        // by the system, and a NOT_EXPORTED receiver silently drops them. They are protected
+        // broadcasts, so no other app can fake them.
+        registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        val testFilter = IntentFilter().apply {
             addAction(ACTION_TEST_CONNECT)
             addAction(ACTION_TEST_DISCONNECT)
         }
-        registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        registerReceiver(testReceiver, testFilter, Context.RECEIVER_NOT_EXPORTED)
         Prefs.log(this, "Сервис запущен, жду «${Prefs.deviceName(this)}»")
     }
 
     override fun onDestroy() {
         running = false
         runCatching { unregisterReceiver(receiver) }
+        runCatching { unregisterReceiver(testReceiver) }
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -117,7 +136,10 @@ class CarModeService : AccessibilityService() {
     private fun onCarConnected() {
         handler.removeCallbacks(closeRunnable)
         closeOnUnlock = false
-        if (carConnected) return
+        if (carConnected) {
+            Prefs.log(this, "Уже подключено — пропускаю")
+            return
+        }
         carConnected = true
 
         when (Prefs.musicMode(this)) {
